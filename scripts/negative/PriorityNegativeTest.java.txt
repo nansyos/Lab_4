@@ -1,0 +1,15 @@
+package by.edu.example.taskmanager;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/** Намеренно падающий тест для демонстрации негативного сценария CI. */
+class PriorityNegativeTest {
+
+    @Test
+    void priorityShouldBeNormal() {
+        String actual = "LOW";
+        assertEquals("NORMAL", actual);
+    }
+}

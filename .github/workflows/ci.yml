@@ -1,0 +1,137 @@
+name: Java Application CI
+
+# --------------------------------------------------
+# События, запускающие Workflow
+# --------------------------------------------------
+on:
+  # Запуск при отправке изменений в указанные ветки.
+  push:
+    branches:
+      - main
+      - "feature/**"
+
+  # Запуск при создании или обновлении Pull Request в main.
+  pull_request:
+    branches:
+      - main
+
+  # Ручной запуск из интерфейса GitHub.
+  workflow_dispatch:
+
+# --------------------------------------------------
+# Минимальные права Workflow
+# --------------------------------------------------
+permissions:
+  contents: read
+
+# --------------------------------------------------
+# Один активный запуск на ветку: новый отменяет старый
+# --------------------------------------------------
+concurrency:
+  group: java-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Build, unit and integration tests
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Show toolchain
+        shell: pwsh
+        run: |
+          java -version
+          mvn -version
+          git --version
+
+      - name: Build and verify
+        shell: pwsh
+        run: mvn -B -ntp clean verify
+
+      # Индивидуальное задание (вариант 9):
+      # проверка наличия JAR и расчёт контрольной суммы SHA-256.
+      - name: Verify JAR and calculate SHA-256
+        if: success()
+        shell: pwsh
+        run: |
+          $jar = 'target/task-manager-cicd-1.0.0.jar'
+          if (-not (Test-Path $jar)) {
+            Write-Error "JAR not found: $jar"
+            exit 1
+          }
+          $item = Get-Item $jar
+          Write-Host ('JAR: {0}, size: {1} bytes' -f $item.Name, $item.Length)
+          $hash = Get-FileHash -Path $jar -Algorithm SHA256
+          $hash | Format-List
+          # Контрольная сумма (нижний регистр, формат sha256sum) сохраняется в файл
+          # и публикуется вместе с JAR. Перевод строки LF, чтобы работал sha256sum -c.
+          $sum = $hash.Hash.ToLower()
+          $line = ('{0}  {1}' -f $sum, $item.Name)
+          $sumFile = Join-Path (Get-Location) "$jar.sha256"
+          [System.IO.File]::WriteAllText($sumFile, "$line`n")
+          Write-Host "Saved: $sumFile"
+          # Краткая сводка на странице запуска (Job summary).
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '### JAR SHA-256'
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ('`{0}` : `{1}`' -f $item.Name, $sum)
+
+      - name: Generate Surefire HTML report
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path 'target/surefire-reports') {
+            mvn -B -ntp surefire-report:report-only
+            if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+            }
+          } else {
+            Write-Host 'Surefire reports are absent.'
+          }
+
+      - name: Generate JaCoCo HTML report
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path 'target/jacoco.exec') {
+            mvn -B -ntp jacoco:report
+            if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+            }
+          } else {
+            Write-Host 'JaCoCo execution data is absent.'
+          }
+
+      # Отчёты публикуются и при неуспешной сборке.
+      - name: Upload test and coverage reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-windows
+          path: |
+            target/surefire-reports/**
+            target/failsafe-reports/**
+            target/site/surefire-report.html
+            target/site/jacoco/**
+          if-no-files-found: warn
+          retention-days: 7
+
+      # JAR и файл с SHA-256 публикуются только при успехе.
+      - name: Upload executable JAR
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: task-manager-jar
+          path: |
+            target/task-manager-cicd-1.0.0.jar
+            target/task-manager-cicd-1.0.0.jar.sha256
+          if-no-files-found: error
+          retention-days: 7
